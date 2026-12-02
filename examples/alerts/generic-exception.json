@@ -1,0 +1,7 @@
+{
+  "kind": "exception",
+  "severity": "critical",
+  "service": "orders-api",
+  "message": "TypeError: Cannot read properties of undefined (reading name)",
+  "stackTrace": "TypeError: Cannot read properties of undefined (reading name)\n    at getOrderSummaries (/app/src/orders.js:27:30)\n    at async handler (/app/src/server.js:14:20)"
+}

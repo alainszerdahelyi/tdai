@@ -1,0 +1,6 @@
+{
+  "name": "mock-app",
+  "private": true,
+  "type": "module",
+  "description": "A deliberately slow order service used to demo TDAI."
+}

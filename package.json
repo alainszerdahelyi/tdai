@@ -1,0 +1,30 @@
+{
+  "name": "telemetry-driven-ai",
+  "version": "0.1.0",
+  "scripts": {
+    "start": "tsx src/cli/serve.ts",
+    "simulate": "tsx scripts/simulate-alert.ts",
+    "demo:reset": "tsx scripts/reset-mock-app.ts",
+    "profile:mock-app": "tsx scripts/profile-mock-app.ts",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "test:mock-app": "node --import tsx --test \"mock-app/tests/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "ISC",
+  "description": "TDAI: telemetry alerts -> located code -> AI patch -> validated fix -> prepared PR",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "diff": "^9.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.10"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "version": "4",
+  "status": "firing",
+  "receiver": "tdai",
+  "groupKey": "{}:{alertname=\"OrdersSummaryLatency\"}",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "OrdersSummaryLatency",
+        "severity": "critical",
+        "job": "orders-api"
+      },
+      "annotations": {
+        "summary": "p95 latency 3.2s on /api/orders/summary",
+        "stack_trace": "Error: slow query span\n    at Module.getOrderSummaries (/app/src/orders.js:23:33)",
+        "p95": "3.2s",
+        "threshold": "200ms"
+      }
+    }
+  ]
+}

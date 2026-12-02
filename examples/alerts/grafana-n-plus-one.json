@@ -1,0 +1,32 @@
+{
+  "receiver": "tdai",
+  "status": "firing",
+  "orgId": 1,
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "OrdersSummaryLatency",
+        "severity": "critical",
+        "service": "orders-api",
+        "kind": "slow_query"
+      },
+      "annotations": {
+        "summary": "N+1 query on GET /api/orders/summary: p95 3240ms (SLO 200ms)",
+        "description": "\"SELECT * FROM customers WHERE id = ?\" executed 200x in a single request (201 queries total).",
+        "stack_trace": "Error: slow query span\n    at Module.getOrderSummaries (/app/src/orders.js:23:33)",
+        "code.filepath": "/app/src/orders.js",
+        "code.lineno": "23",
+        "db.statement": "SELECT * FROM customers WHERE id = ?",
+        "query_count": "200",
+        "observed_ms": "3240",
+        "target_ms": "200"
+      },
+      "dashboardURL": "http://grafana.local/d/orders",
+      "values": {
+        "A": 3240
+      },
+      "fingerprint": "orders-summary-latency"
+    }
+  ]
+}

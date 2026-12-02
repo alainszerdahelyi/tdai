@@ -1,0 +1,13 @@
+{
+  "id": "dd-4242",
+  "title": "[Triggered] Slow query on orders-api",
+  "body": "SELECT * FROM customers WHERE id = ? ran 200 times in one request",
+  "alert_type": "error",
+  "event_type": "query_alert_monitor",
+  "tags": "service:orders-api,env:production",
+  "stack_trace": "Error: slow query span\n    at Module.getOrderSummaries (/app/src/orders.js:23:33)",
+  "query": "SELECT * FROM customers WHERE id = ?",
+  "query_count": 200,
+  "duration_ms": 3240,
+  "threshold_ms": 200
+}
