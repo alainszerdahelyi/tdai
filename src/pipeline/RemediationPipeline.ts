@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
-import type { AgentBridge } from "../patcher/AgentBridge.js";
+import { AgentBridgeError, type AgentBridge } from "../patcher/AgentBridge.js";
 import type { CodeLocator } from "../locator/CodeLocator.js";
 import type { PullRequestPreparer } from "../pr/PullRequestPreparer.js";
 import type { AlertAck } from "../telemetry/AlertParser.js";
@@ -151,6 +151,9 @@ export class RemediationPipeline {
       } catch (err) {
         record.error = err instanceof Error ? err.message : String(err);
         this.event(incident, `Patch generation failed: ${record.error}`);
+        if (err instanceof AgentBridgeError && !err.retryable) {
+          return this.fail(incident, `Model client error (not retried): ${record.error}`);
+        }
         previous = undefined;
         continue;
       }

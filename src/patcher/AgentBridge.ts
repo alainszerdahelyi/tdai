@@ -45,9 +45,12 @@ export interface PatchModelClient {
 }
 
 export class AgentBridgeError extends Error {
-  constructor(message: string) {
+  /** false when retrying cannot help (bad credentials, permissions). */
+  readonly retryable: boolean;
+  constructor(message: string, options: { retryable?: boolean } = {}) {
     super(message);
     this.name = "AgentBridgeError";
+    this.retryable = options.retryable ?? true;
   }
 }
 
@@ -204,7 +207,12 @@ export class AnthropicPatchClient implements PatchModelClient {
     } catch (err) {
       if (err instanceof AgentBridgeError) throw err;
       if (err instanceof Anthropic.AuthenticationError) {
-        throw new AgentBridgeError("Anthropic authentication failed: set ANTHROPIC_API_KEY or run `ant auth login`");
+        throw new AgentBridgeError("Anthropic authentication failed: set ANTHROPIC_API_KEY or run `ant auth login`", {
+          retryable: false,
+        });
+      }
+      if (err instanceof Anthropic.PermissionDeniedError) {
+        throw new AgentBridgeError(`Anthropic permission denied: ${err.message}`, { retryable: false });
       }
       if (err instanceof Anthropic.RateLimitError) throw new AgentBridgeError("Anthropic rate limit hit; retry later");
       if (err instanceof Anthropic.APIError) throw new AgentBridgeError(`Anthropic API error ${err.status}: ${err.message}`);

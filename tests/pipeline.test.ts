@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createTdai, PACKAGE_ROOT } from "../src/app.js";
-import type { PatchModelClient, PatchRequest } from "../src/patcher/AgentBridge.js";
+import { AgentBridgeError, type PatchModelClient, type PatchRequest } from "../src/patcher/AgentBridge.js";
 import { parseAlertPayload } from "../src/telemetry/AlertParser.js";
 import type { PatchProposal } from "../src/types.js";
 import { silentLogger } from "../src/util/logger.js";
@@ -117,6 +117,15 @@ describe("RemediationPipeline (end to end, real sandbox test runs)", () => {
     assert.equal(incident.attempts[1]?.error, "model unavailable");
     assert.equal(await fs.readFile(path.join(ws, "mock-app/src/orders.ts"), "utf8"), original);
     await assert.rejects(fs.access(path.join(ws, "mock-app/tests/orders.tdai.test.ts")));
+  });
+
+  test("does not retry non-retryable model errors such as bad credentials", async () => {
+    const client = new ScriptedClient([new AgentBridgeError("Anthropic authentication failed", { retryable: false }), recording]);
+    const { pipeline } = make({ modelClient: client });
+    const incident = await pipeline.handle(n1Alert());
+    assert.equal(incident.status, "failed");
+    assert.equal(incident.attempts.length, 1);
+    assert.match(incident.error ?? "", /not retried/);
   });
 
   test("dry run validates and prepares the PR without writing to the workspace", async () => {
