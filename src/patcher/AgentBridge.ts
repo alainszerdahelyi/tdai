@@ -106,6 +106,8 @@ ${numbered(req.source, req.location.line)}
 
 ${related ? `${related}\n\n` : ""}<test_runner>${req.testRunnerHint}</test_runner>
 
+Paths: test.path is relative to the project root, the same root as the target_file path "${req.projectRelativePath}" (not the workspace_path). Tests run with the project root as working directory.
+
 Write the fix and the test.`;
 
   if (req.previousAttempt) {
@@ -124,19 +126,30 @@ Address the failure above and return a corrected patch and test.`;
 const TEST_PATH_RE = /^(?!\/)(?!.*\.\.)[\w./-]+\.(test|spec)\.(m|c)?(t|j)sx?$/;
 
 /** Rejects proposals that are unusable or unsafe before they reach the sandbox. */
-export function checkProposal(proposal: PatchProposal, original: string): PatchProposal {
+export function checkProposal(proposal: PatchProposal, original: string, projectPrefix = ""): PatchProposal {
   const p = PatchProposalSchema.parse(proposal);
   if (p.patchedSource.trim() === "") throw new AgentBridgeError("Model returned an empty patchedSource");
   if (p.patchedSource.trim() === original.trim()) throw new AgentBridgeError("Model returned the file unchanged");
   if (/^(diff --git|--- a\/|@@ )/m.test(p.patchedSource.slice(0, 200))) {
     throw new AgentBridgeError("Model returned a diff instead of the full file");
   }
-  const testPath = p.test.path.replace(/\\/g, "/").replace(/^\.\//, "");
+  let testPath = p.test.path.replace(/\\/g, "/").replace(/^\.\//, "");
+  // Models sometimes answer with the workspace path (e.g. mock-app/tests/x.test.ts) although the
+  // contract is project-relative; left as is, the test lands one level too deep in the sandbox.
+  const prefix = projectPrefix.replace(/\/+$/, "");
+  if (prefix && testPath.startsWith(`${prefix}/`)) testPath = testPath.slice(prefix.length + 1);
   if (!TEST_PATH_RE.test(testPath)) {
     throw new AgentBridgeError(`Unsafe or non-test path for generated test: ${p.test.path}`);
   }
   if (p.test.content.trim() === "") throw new AgentBridgeError("Model returned an empty test");
   return { ...p, test: { ...p.test, path: testPath } };
+}
+
+/** Workspace path of the project root, e.g. "mock-app" for mock-app/src/orders.ts vs src/orders.ts. */
+function projectPrefixOf(req: PatchRequest): string {
+  const ws = req.location.relativePath;
+  const rel = req.projectRelativePath;
+  return ws.endsWith(rel) ? ws.slice(0, ws.length - rel.length).replace(/\/+$/, "") : "";
 }
 
 export class AgentBridge {
@@ -149,7 +162,7 @@ export class AgentBridge {
   async proposePatch(req: PatchRequest): Promise<PatchProposal> {
     const prompt = buildPatchPrompt(req);
     const proposal = await this.client.generate(prompt, req);
-    return checkProposal(proposal, req.source);
+    return checkProposal(proposal, req.source, projectPrefixOf(req));
   }
 }
 

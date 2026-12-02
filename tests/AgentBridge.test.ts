@@ -82,9 +82,33 @@ describe("checkProposal", () => {
     });
   }
 
+  test("rebases a workspace-relative test path onto the project root", () => {
+    const ws = { ...good, test: { ...good.test, path: "app/tests/a.tdai.test.ts" } };
+    assert.equal(checkProposal(ws, source, "app").test.path, "tests/a.tdai.test.ts");
+    // Only a leading project prefix is stripped.
+    const other = { ...good, test: { ...good.test, path: "tests/app/a.tdai.test.ts" } };
+    assert.equal(checkProposal(other, source, "app").test.path, "tests/app/a.tdai.test.ts");
+  });
+
   test("rejects schema violations", () => {
     assert.throws(() => checkProposal({ ...good, test: undefined } as unknown as PatchProposal, source));
   });
+});
+
+test("AgentBridge rebases a test path the model wrote relative to the workspace", async () => {
+  const client: PatchModelClient = {
+    name: "fake",
+    async generate() {
+      return { ...good, test: { ...good.test, path: "app/tests/a.tdai.test.ts" } };
+    },
+  };
+  const proposal = await new AgentBridge(client).proposePatch(request);
+  assert.equal(proposal.test.path, "tests/a.tdai.test.ts");
+});
+
+test("the prompt states which root the test path is relative to", () => {
+  const { user } = buildPatchPrompt(request);
+  assert.match(user, /test\.path.*relative to the project root/i);
 });
 
 test("AgentBridge passes the built prompt to the client and validates the result", async () => {
