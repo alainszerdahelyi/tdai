@@ -1,60 +1,101 @@
-# TelemetryDrivenAI (TDAI)
+# ⚡️ TDAI (TelemetryDrivenAI)
 
-TDAI turns production telemetry into reviewed code fixes. When an alert fires, it:
+> **The Autonomous Self-Healing Loop for Production Software.**
+> Catch production alerts, benchmark the bottleneck, let AI write a patch, validate performance targets, and open a PR—before your on-call engineer wakes up.
 
-1. parses the alert (Grafana, Prometheus Alertmanager, Datadog or a generic JSON shape),
-2. maps the stack trace or container path to a file in your workspace,
-3. asks Claude for a small fix **plus a test that proves it**,
-4. runs that test and your existing tests in an isolated sandbox, and sends any failure log back to the model for another attempt,
-5. applies the fix and prepares a pull request (branch, title, body, diff) for a human to review.
+---
 
-```
- Grafana / Prometheus / Datadog
-            │  POST /webhook
-            ▼
- ┌─────────────────────┐   NormalizedAlert   ┌──────────────────┐   CodeLocation + context
- │ telemetry/          │ ──────────────────▶ │ locator/         │ ─────────────────────────┐
- │ AlertParser         │                     │ CodeLocator      │                          │
- └─────────────────────┘                     └──────────────────┘                          ▼
-                                                                                ┌──────────────────┐
- ┌─────────────────────┐   PreparedPR        ┌──────────────────┐  proposal     │ patcher/         │
- │ pr/                 │ ◀────────────────── │ pipeline/        │ ◀──────────── │ AgentBridge      │──▶ Claude
- │ PullRequestPreparer │                     │ Remediation-     │               └──────────────────┘
- └─────────────────────┘                     │ Pipeline         │  failure log ▲        │
-                                             └──────────────────┘ ─────────────┘        ▼
-                                                      │                         ┌──────────────────┐
-                                                      └──── validate ─────────▶ │ validator/       │
-                                                                                │ PatchValidator   │ (sandbox)
-                                                                                └──────────────────┘
-```
+## 🚀 The Proof (Live Demo Run)
 
-## Quick start
+TDAI doesn't just guess if a fix works. It proves it. In our standard live test loop, TDAI caught a high-latency database alert, rewrote the inefficient query, and verified the target:
 
+| Metric | Before TDAI Patch | After TDAI Patch (Sandbox Copy) | Status |
+| :--- | :--- | :--- | :--- |
+| **Latency (Median)** | **3389 ms** | **34 ms** | **~100x Faster (99% Less Latency)** |
+| **Database Queries** | 201 | 2 | Optimized |
+| **Target (≤ 200 ms)**| ✗ Failed | ✓ **PASSED** | **PR Prepared** |
+
+---
+
+## 🧠 What is TDAI?
+
+TDAI bridges the gap between **production monitoring** (Datadog, Prometheus, Grafana) and **autonomous AI agents** (powered by Claude).
+
+Most AI coding assistants work blindly in your IDE. TDAI works reactively with your live system infrastructure. It listens to telemetry webhooks, reproduces the bug on a temporary code copy, runs performance profiling, and rejects any patch that breaks functional tests or fails the strict latency budget.
+
+### Core Architecture
+1. **`AlertParser.ts`:** Exposes a high-performance HTTP webhook endpoint to ingest real-time structured alerts and stack traces.
+2. **`CodeLocator.ts`:** Maps the infrastructure error log or slow query path to the exact file in your repository workspace.
+3. **`Benchmark.ts` & `PatchValidator.ts`:** Measures execution speed *before* the fix, rejects non-reproducible alerts, and runs an automated 3-pass median benchmark *after* the patch.
+4. **`AgentBridge.ts`:** Packages the source code, telemetry log, and performance constraints into a prompt for Claude.
+5. **`GitHubPublisher.ts`:** With `--publish`, commits the fix onto a clean local Git branch and uses the GitHub CLI/API to push it and open a data-rich Pull Request.
+
+---
+
+## 🛠️ Quick Start (Try the Live Simulator)
+
+### 1. Prerequisites
+Ensure you are running **Node.js ≥ 22.9** (for native `--env-file` loading features).
+
+### 2. Setup
 ```bash
+git clone https://github.com/YOUR_USERNAME/tdai.git
+cd tdai
 npm install
-npm run simulate          # full self-healing demo against ./mock-app
-npm test                  # 53 tests, including end-to-end runs in a real sandbox
 ```
 
-`npm run simulate` actually runs the mock app. It measures the slow endpoint, builds a Grafana alert from the real latency, query count and call-site stack trace, and sends that alert to TDAI. It then follows the incident and profiles the app again afterwards:
+### 3. Run the Benchmark Simulation (Offline or Live)
+* **Offline Demo (Recorded Answer):** You can try TDAI instantly without an API key:
+  ```bash
+  npm run simulate -- --reset
+  ```
+* **Live Claude Run:** Create a `.env` file containing `ANTHROPIC_API_KEY=your_key` and run the same command:
+  ```bash
+  npm run simulate -- --reset
+  ```
+  (`--reset` restores the buggy mock-app, so the demo can run again and again.)
 
-```
-1. Profiling mock-app (GET /api/orders/summary)…
-   latency 3255 ms, 201 queries, ok
-2. Firing grafana alert
-3. TDAI remediation loop
-   Located mock-app/src/orders.ts:23 (mapped)
-   Attempt 1/3: asking replay for a patch
-   Validation passed in 158 ms
-   Wrote mock-app/src/orders.ts and mock-app/tests/orders.tdai.test.ts
-   Pull request prepared on branch tdai/slow-query-orders-ts-c5551ae7
-4. Re-profiling patched mock-app…
-   latency  3255 ms → 33 ms  (99× faster)
-   queries  201 → 2
-5. Pull request prepared  →  .tdai/pull-requests/<incident>/PR.md, patch.diff, pr.json
-```
+*TDAI will spin up, run the pre-patch profile (showing ~3.3 seconds), call Claude to fix the multi-query loop, verify the strict contract constraints (ensuring deleted customers default to `"free"`), verify the new 34ms execution time, and prepare the Pull Request (title, body with benchmark table, diff) under `.tdai/pull-requests/`. Add `--publish` to also commit it to a local Git branch and push it to GitHub.*
 
-To run it again, restore the bug with `npm run simulate -- --reset` (or `npm run demo:reset`).
+---
+
+## 🔒 Security & Current Limitations (Read Before Using on Real Code)
+
+TDAI is a highly experimental MVP. Please be aware of the following security boundaries:
+
+* **No True Security Sandbox Yet:** The current validation loop runs on a temporary local copy (`/tmp`), but it executes with **your local user privileges and full network access**. AI-generated code could theoretically read any of your local files (including `.env` or `~/.ssh`).
+* **Credential Stripping:** TDAI removes `ANTHROPIC_*`, `GITHUB_TOKEN`, `GH_TOKEN` and `TDAI_TOKEN` from the environment variables before running tests and benchmarks. This does not protect files on disk: a malicious or hallucinated script could still read a raw `.env` file, whether it was copied into the sandbox with the project or sits elsewhere on your machine.
+* **Production Safety:** TDAI *never* automatically merges code into production. It only prepares or publishes a Pull Request for human review.
+* **Fluctuating Benchmarks:** Execution time is measured locally and is not fully deterministic. If a patch is close to the `targetMs` threshold, background CPU load may cause it to fail.
+
+---
+
+## ⚙️ Configuration & Reference
+
+To connect TDAI to your own real-world applications, you must configure the following environment variables or supply them to the webhook server:
+
+| Variable / Setting | Description | Example / Default |
+| :--- | :--- | :--- |
+| `TDAI_WORKSPACE` | Path to the real project repository to be patched. | `/path/to/your/project` |
+| `TDAI_BENCHMARK` | The command TDAI executes to measure performance. Runs in the sandboxed project directory and must print JSON containing `durationMs`. | `npm run profile` |
+| `TDAI_PATH_MAP` | Maps production container paths to your local workspace paths (`containerPrefix=workspaceDir`, comma-separated). | `/app=services/orders` |
+
+All settings are listed in the [full reference](#-full-reference) below.
+
+---
+
+## 💰 Open-Core Vision
+
+This engine is currently licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+
+**Future Roadmap (Commercial Features):**
+* Ephemeral Docker/Firecracker Sandboxing with completely disabled network access to prevent RCE.
+* Multi-file repository graph analysis for complex cross-module bugs.
+* Centralized Web Dashboard for CTOs to track saved engineering hours and automated uptime fixes.
+
+---
+
+## 📚 Full reference
 
 ### Live Claude vs. replay
 
@@ -90,9 +131,9 @@ You can also send to the server from the simulator: `npm run simulate -- --url h
 | `GET /incidents/:id` | Incident state machine: `received → locating → patching → validating → applied \| failed \| skipped` |
 | `GET /healthz` | Liveness check. Needs no token. |
 
-## Components
+### Components
 
-### `src/telemetry/AlertParser.ts`
+#### `src/telemetry/AlertParser.ts`
 - `parseAlertPayload(payload)` returns `NormalizedAlert[]`. It recognizes:
   - **Grafana**: `alerts[]` plus `orgId`, `dashboardURL` or `panelURL`. It falls back to `values` for the observed metric.
   - **Prometheus Alertmanager**: `alerts[]` merged with `commonLabels` and `commonAnnotations`. Resolved alerts are dropped.
@@ -102,29 +143,29 @@ You can also send to the server from the simulator: `npm run simulate -- --url h
 - It infers the kind (`exception`, `slow_query`, `high_latency`) and builds a stable **fingerprint** so repeated firings are deduplicated.
 - `createAlertWebhook()` is built on `node:http` with no framework. It has a body size limit (413), JSON validation (400), semantic validation (422), an optional shared-secret check (`TDAI_TOKEN`, compared in constant time) and a `/incidents` lookup.
 
-### `src/locator/CodeLocator.ts`
+#### `src/locator/CodeLocator.ts`
 - `parseStackTrace()` handles V8/Node (including `file://` and `async` frames), Python tracebacks and generic `path:line` frames. It skips `node:internal`, `node_modules` and `site-packages` frames.
 - Paths are resolved in this order: the alert's explicit `code.filepath` → exact absolute path → **prefix mapping** (`/app` → `mock-app`) → workspace-relative → **longest-suffix match** against an index of the workspace. Compiled `.js` paths map back to their `.ts` sources.
 - It refuses ambiguous bare filenames and anything that resolves **outside the workspace**, including through symlinks or `../`.
 - `readContext()` also loads the file's relative imports, so the model sees the real APIs it can use. In the demo that means `db.ts` and its `IN (...)` support.
 
-### `src/patcher/AgentBridge.ts`
+#### `src/patcher/AgentBridge.ts`
 - `buildPatchPrompt()` sends the alert (query, execution count, observed latency vs. target, stack trace), the target file with line numbers and the hot line marked `>>`, the related files, and how the test will be run. On a retry it also includes the previous failure log.
 - The system prompt asks for the **smallest root-cause fix** with the public API unchanged, no new dependencies and no workarounds that just raise a timeout. It also asks for a test that **fails before the fix and passes after**, and that checks the metric from the alert directly.
 - `checkProposal()` rejects unchanged files, diffs returned instead of whole files, and empty output. It also rejects test paths that are absolute, contain `..` or aren't `*.test.*` / `*.spec.*` files.
 - `PatchModelClient` is the interface the clients implement: `AnthropicPatchClient` (live), `ReplayPatchClient` (offline), or your own, e.g. a scripted client in the tests.
 
-### `src/validator/PatchValidator.ts`
+#### `src/validator/PatchValidator.ts`
 - It copies the target's project (the nearest `package.json`) into a **temporary sandbox outside the workspace** and symlinks its `node_modules` there. It writes the patch and the generated test into the sandbox, then runs **the existing tests plus the new one** (`node --import tsx --test`, with a configurable `testCommand`).
 - Your workspace is never modified during validation. Runs are killed after the timeout.
 - A run counts as a pass only if it exits 0 **and** ran at least one test. A run that executed nothing is rejected.
 
-### `src/pipeline/RemediationPipeline.ts`
+#### `src/pipeline/RemediationPipeline.ts`
 - Incidents are handled through a serial queue, so two alerts can never rewrite the same file at once. Duplicate firings are folded into the incident already running. Alerts below the severity threshold are skipped.
 - It makes up to `maxAttempts` attempts (default 3). Each failed validation sends its test output back to the model.
 - When applying a fix, it first backs up the original to `.tdai/backups/<incident>/`, then writes the file atomically (write to a temp file, then rename) and adds the generated test. `dryRun` validates and prepares the PR without writing anything.
 
-### `src/pr/PullRequestPreparer.ts`
+#### `src/pr/PullRequestPreparer.ts`
 For each fix it writes `.tdai/pull-requests/<incident>/` containing:
 - `PR.md`: root cause, the change, expected impact, a telemetry table and the sandbox test output
 - `patch.diff`: a unified diff, including the new test
@@ -132,13 +173,13 @@ For each fix it writes `.tdai/pull-requests/<incident>/` containing:
 
 It **does not push**. Merging to production should still go through a human or a CI job with scoped credentials.
 
-## The mock app
+### The mock app
 
 `mock-app/src/orders.ts` has a typical N+1 problem: one customer query per order inside a loop. With a simulated round-trip of 15 ms per query, 200 orders take about 3.2 s. The same loop also hides a crash (`customer!.name`) when an order points to a deleted customer. The recorded fix batches the lookup into one `WHERE id IN (...)` query and handles missing customers. Its generated test checks the query count (≤ 2), the 200 ms latency target, unchanged output, missing customers and an empty table. That test fails 3 of 5 cases on the buggy code and passes on the fixed code.
 
 `scripts/profile-mock-app.ts` acts like a small APM agent. It records the latency, the number of queries and the stack trace of the call site for the most frequently repeated query. It rewrites paths to `/app/src/orders.js`, as they would appear in a production container, so TDAI has to map them back to the workspace.
 
-## Configuration
+### Configuration
 
 | Env var | Default | Meaning |
 |---|---|---|
@@ -157,7 +198,7 @@ It **does not push**. Merging to production should still go through a human or a
 
 `npm start` and `npm run simulate` load `.env` automatically (`--env-file-if-exists`, Node ≥ 22.9). Variables already set in the shell win.
 
-### Performance gate
+#### Performance gate
 
 A patch is accepted only if **both** hold in the sandbox:
 
@@ -168,11 +209,11 @@ TDAI measures a baseline on an unpatched copy first. If the baseline already mee
 
 Code from the model runs with credentials removed from its environment (`ANTHROPIC_*`, `GITHUB_TOKEN`, `GH_TOKEN`, `TDAI_TOKEN`).
 
-### Publishing (`--publish`)
+#### Publishing (`--publish`)
 
 `npm run simulate -- --publish` or `npm start -- --publish` commits exactly the PR's files to the PR branch on top of `HEAD`, through a temporary index, so your checked-out branch, index and working tree stay as they are. With an authenticated `gh` CLI or `GITHUB_TOKEN`/`GH_TOKEN`, TDAI pushes the branch to `origin` and opens the PR. Without credentials it pushes nothing and prints the exact `git push` and `gh pr create` commands.
 
-## Project layout
+### Project layout
 
 ```
 src/
@@ -191,7 +232,7 @@ examples/fixtures/              pristine buggy source used by reset
 tests/                          node:test suites (unit + end-to-end)
 ```
 
-## Limits and next steps
+### Limits and next steps
 
 - **Sandbox isolation** comes from a copy in a temp directory plus a timeout. It is not a security boundary. Model-written tests run with your user's permissions. Before running this against untrusted code paths, run validation inside a container or microVM with no network.
 - **Test runner**: the default is `node --test` with tsx. Other stacks need their own `testCommand` (pytest, go test, …) and `testRunnerHint`. Dependencies hoisted to a monorepo root aren't linked into the sandbox.

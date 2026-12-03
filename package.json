@@ -10,7 +10,7 @@
     "test:mock-app": "node --import tsx --test \"mock-app/tests/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
-  "license": "ISC",
+  "license": "MIT",
   "description": "TDAI: telemetry alerts -> located code -> AI patch -> validated fix -> prepared PR",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
