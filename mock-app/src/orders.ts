@@ -2,7 +2,12 @@ import type { Customer, FakeDatabase, Order } from "./db.js";
 
 export interface OrderSummary {
   orderId: number;
+  /** "Unknown customer" when the order's customer was deleted. */
   customerName: string;
+  /**
+   * Never null: when the order's customer was deleted, the tier falls back to
+   * "free" (least privileged), so consumers keep a single, non-nullable type.
+   */
   customerTier: Customer["tier"];
   total: string;
 }
@@ -17,19 +22,25 @@ function formatCents(cents: number): string {
  */
 export async function getOrderSummaries(db: FakeDatabase): Promise<OrderSummary[]> {
   const orders = await db.query<Order>("SELECT * FROM orders");
-  const summaries: OrderSummary[] = [];
 
-  for (const order of orders) {
-    const [customer] = await db.query<Customer>("SELECT * FROM customers WHERE id = ?", [
-      order.customerId,
-    ]);
-    summaries.push({
-      orderId: order.id,
-      customerName: customer!.name,
-      customerTier: customer!.tier,
-      total: formatCents(order.totalCents),
-    });
+  const customerIds = [...new Set(orders.map((o) => o.customerId))];
+  const customersById = new Map<number, Customer>();
+  if (customerIds.length > 0) {
+    const placeholders = customerIds.map(() => "?").join(", ");
+    const customers = await db.query<Customer>(
+      `SELECT * FROM customers WHERE id IN (${placeholders})`,
+      customerIds,
+    );
+    for (const c of customers) customersById.set(c.id, c);
   }
 
-  return summaries;
+  return orders.map((order) => {
+    const customer = customersById.get(order.customerId);
+    return {
+      orderId: order.id,
+      customerName: customer?.name ?? "Unknown customer",
+      customerTier: customer?.tier ?? "free",
+      total: formatCents(order.totalCents),
+    };
+  });
 }
