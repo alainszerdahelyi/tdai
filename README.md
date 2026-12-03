@@ -1,5 +1,7 @@
 # ⚡️ TDAI (TelemetryDrivenAI)
 
+[![tests](https://github.com/alainszerdahelyi/tdai/actions/workflows/test.yml/badge.svg)](https://github.com/alainszerdahelyi/tdai/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > **The Autonomous Self-Healing Loop for Production Software.**
 > Catch production alerts, benchmark the bottleneck, let AI write a patch, validate performance targets, and open a PR—before your on-call engineer wakes up.
 
