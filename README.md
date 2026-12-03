@@ -39,7 +39,7 @@ Ensure you are running **Node.js ≥ 22.9** (for native `--env-file` loading fea
 
 ### 2. Setup
 ```bash
-git clone https://github.com/YOUR_USERNAME/tdai.git
+git clone https://github.com/alainszerdahelyi/tdai.git
 cd tdai
 npm install
 ```
