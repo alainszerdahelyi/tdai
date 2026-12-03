@@ -13,11 +13,15 @@
  *   --llm anthropic|replay     (default: anthropic if credentials are set, else replay)
  *   --reset                    restore the buggy mock-app before running
  *   --target-ms <n>            latency SLO (default 200)
+ *   --publish                  push the fix branch and open a GitHub PR (embedded TDAI only)
+ *
+ * TDAI accepts a patch only if the mock-app's profiler, run against the patched
+ * sandbox, meets --target-ms; step 4 below just shows the same numbers live.
  */
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { createTdai, detectLlmMode, PACKAGE_ROOT, type LlmMode } from "../src/app.js";
+import { createTdai, detectLlmMode, mockAppBenchmark, PACKAGE_ROOT, type LlmMode } from "../src/app.js";
 import type { Incident } from "../src/types.js";
 import { createLogger } from "../src/util/logger.js";
 import type { MockAppTelemetry } from "./profile-mock-app.js";
@@ -39,6 +43,7 @@ const { values: args } = parseArgs({
     llm: { type: "string" },
     reset: { type: "boolean", default: false },
     "target-ms": { type: "string", default: "200" },
+    publish: { type: "boolean", default: false },
   },
 });
 const targetMs = Number(args["target-ms"]);
@@ -146,6 +151,8 @@ async function main(): Promise<number> {
       workspaceRoot: PACKAGE_ROOT,
       pathMappings: [{ from: "/app", to: "mock-app" }],
       llm,
+      benchmark: mockAppBenchmark(),
+      publish: args.publish,
       logger: createLogger("tdai", () => {}), // events are streamed below instead
     });
     const { url } = await tdai.webhook.listen(0);
@@ -155,6 +162,8 @@ async function main(): Promise<number> {
     if (llm === "replay") {
       console.log(c.dim("   (no Anthropic credentials found: replaying a recorded Claude response; set ANTHROPIC_API_KEY for a live run)"));
     }
+  } else if (args.publish) {
+    console.log(c.dim("   --publish is ignored with --url: start that server with `npm start -- --publish` instead"));
   }
 
   try {
@@ -190,6 +199,11 @@ async function main(): Promise<number> {
     console.log(`   title   ${pr.title}`);
     console.log(`   files   ${pr.files.join(", ")}`);
     console.log(`   body    ${rel}/PR.md   diff ${rel}/patch.diff`);
+    const pub = pr.publication;
+    if (pub) {
+      console.log(c.bold(`\n6. Publish`));
+      console.log(`   ${pub.published ? c.green(pub.message) : pub.message.split("\n").join("\n   ")}`);
+    }
     console.log(c.dim(`\n   Restore the bug and run again with: npm run simulate -- --reset\n`));
     return after.durationMs <= targetMs ? 0 : 1;
   } finally {

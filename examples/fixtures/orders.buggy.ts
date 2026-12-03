@@ -2,7 +2,12 @@ import type { Customer, FakeDatabase, Order } from "./db.js";
 
 export interface OrderSummary {
   orderId: number;
+  /** "Unknown customer" when the order's customer was deleted. */
   customerName: string;
+  /**
+   * Never null: when the order's customer was deleted, the tier falls back to
+   * "free" (least privileged), so consumers keep a single, non-nullable type.
+   */
   customerTier: Customer["tier"];
   total: string;
 }

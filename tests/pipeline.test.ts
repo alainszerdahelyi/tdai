@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createTdai, PACKAGE_ROOT } from "../src/app.js";
+import { createTdai, mockAppBenchmark, PACKAGE_ROOT } from "../src/app.js";
 import { AgentBridgeError, type PatchModelClient, type PatchRequest } from "../src/patcher/AgentBridge.js";
 import { parseAlertPayload } from "../src/telemetry/AlertParser.js";
 import type { PatchProposal } from "../src/types.js";
@@ -62,8 +62,44 @@ describe("RemediationPipeline (end to end, real sandbox test runs)", () => {
   });
   afterEach(() => fs.rm(ws, { recursive: true, force: true }));
 
+  // The real mock-app profiler as benchmark, with a 2 ms DB round trip: the N+1 code needs
+  // 201 queries (> 400 ms, misses the 200 ms target), the fix 2 queries (a few ms).
   const make = (extra: Partial<Parameters<typeof createTdai>[0]> = {}) =>
-    createTdai({ workspaceRoot: ws, pathMappings: [{ from: "/app", to: "mock-app" }], llm: "replay", logger: silentLogger, ...extra });
+    createTdai({
+      workspaceRoot: ws,
+      pathMappings: [{ from: "/app", to: "mock-app" }],
+      llm: "replay",
+      logger: silentLogger,
+      benchmark: mockAppBenchmark({ latencyMs: 2 }),
+      ...extra,
+    });
+
+  /**
+   * Functionally correct (handles deleted customers) but still one query per order,
+   * with a weak test that only checks the output: exactly what the gate must catch.
+   */
+  async function slowButCorrect(): Promise<PatchProposal> {
+    const original = await fs.readFile(path.join(ws, "mock-app/src/orders.ts"), "utf8");
+    return {
+      ...recording,
+      test: {
+        path: "tests/orders.tdai.test.ts",
+        content: [
+          'import { test } from "node:test";',
+          'import assert from "node:assert/strict";',
+          'import { createSeededDatabase } from "../src/db.js";',
+          'import { getOrderSummaries } from "../src/orders.js";',
+          'test("returns all orders", async () => {',
+          "  const rows = await getOrderSummaries(createSeededDatabase({ orderCount: 4, customerCount: 2, latencyMs: 0 }));",
+          "  assert.equal(rows.length, 4);",
+          "});",
+        ].join("\n"),
+      },
+      patchedSource: original
+        .replace("customer!.name", 'customer?.name ?? "Unknown customer"')
+        .replace("customer!.tier", 'customer?.tier ?? "free"'),
+    };
+  }
 
   test("heals the N+1 bug: locates, validates, applies, prepares a PR", async () => {
     const { pipeline } = make();
@@ -83,7 +119,19 @@ describe("RemediationPipeline (end to end, real sandbox test runs)", () => {
     assert.match(pr.branch, /^tdai\/slow-query-orders-ts-/);
     assert.equal(pr.title, "fix(orders-api): Batch the customer lookup");
     assert.match(pr.diff, /^-\s+for \(const order of orders\)/m);
-    assert.match(await fs.readFile(path.join(pr.directory, "PR.md"), "utf8"), /### Root cause/);
+    const body = await fs.readFile(path.join(pr.directory, "PR.md"), "utf8");
+    assert.match(body, /### Root cause/);
+    assert.match(body, /Performance gate: \*\*passed\*\*/);
+    assert.match(body, /\| Measured \| \d+ ms · 201 queries \| \d+ ms · 2 queries \|/);
+
+    // Measured, not claimed: baseline misses the target, the patched sandbox meets it.
+    assert.equal(incident.baseline?.queryCount, 201);
+    assert.ok(incident.baseline!.durationMs > 200);
+    const perf = incident.attempts[0]!.validation!.performance!;
+    assert.equal(perf.passed, true);
+    assert.equal(perf.runs, 3);
+    assert.equal(perf.after.queryCount, 2);
+    assert.ok(perf.after.durationMs <= 200);
     const meta = JSON.parse(await fs.readFile(path.join(pr.directory, "pr.json"), "utf8"));
     assert.deepEqual(meta.files, ["mock-app/src/orders.ts", "mock-app/tests/orders.tdai.test.ts"]);
   });
@@ -103,6 +151,51 @@ describe("RemediationPipeline (end to end, real sandbox test runs)", () => {
     assert.equal(incident.attempts[0]?.validation?.passed, false);
     assert.equal(client.requests[0]?.previousAttempt, undefined);
     assert.match(client.requests[1]?.previousAttempt?.failureLog ?? "", /not ok|fail/i);
+  });
+
+  test("rejects a patch whose own test passes but whose measured latency misses the target", async () => {
+    const client = new ScriptedClient([await slowButCorrect(), recording]);
+    const { pipeline } = make({ modelClient: client });
+    const incident = await pipeline.handle(n1Alert());
+
+    assert.equal(incident.status, "applied", incident.error);
+    assert.equal(incident.attempts.length, 2);
+    const first = incident.attempts[0]!.validation!;
+    assert.equal(first.exitCode, 0, "functional tests passed");
+    assert.equal(first.passed, false);
+    assert.equal(first.performance?.passed, false);
+    assert.equal(first.performance?.after.queryCount, 201);
+    assert.equal(first.performance?.runs, 3);
+    assert.match(client.requests[1]?.previousAttempt?.failureLog ?? "", /performance gate FAILED: \d+ ms misses the target of ≤ 200 ms/);
+    assert.ok(incident.events.some((e) => /Validation failed \(performance target missed\)/.test(e.message)));
+  });
+
+  test("never applies a slow patch: the workspace stays untouched when every patch misses the target", async () => {
+    const original = await fs.readFile(path.join(ws, "mock-app/src/orders.ts"), "utf8");
+    const slow = await slowButCorrect();
+    const { pipeline } = make({ modelClient: new ScriptedClient([slow, slow]), maxAttempts: 2 });
+    const incident = await pipeline.handle(n1Alert());
+    assert.equal(incident.status, "failed");
+    assert.equal(await fs.readFile(path.join(ws, "mock-app/src/orders.ts"), "utf8"), original);
+  });
+
+  test("fails up front when the alert has a latency target but no benchmark is configured", async () => {
+    const client = new ScriptedClient([recording]);
+    const { pipeline } = make({ modelClient: client, benchmark: undefined });
+    const incident = await pipeline.handle(n1Alert());
+    assert.equal(incident.status, "failed");
+    assert.match(incident.error ?? "", /no benchmark is configured/);
+    assert.equal(client.requests.length, 0, "the model is never asked");
+  });
+
+  test("skips the alert when the baseline already meets the target", async () => {
+    const alert = { ...n1Alert(), targetMs: 60_000 };
+    const client = new ScriptedClient([recording]);
+    const { pipeline } = make({ modelClient: client });
+    const incident = await pipeline.handle(alert);
+    assert.equal(incident.status, "skipped");
+    assert.match(incident.events.at(-1)?.message ?? "", /Could not reproduce/);
+    assert.equal(client.requests.length, 0);
   });
 
   test("fails safely and leaves the source untouched when no patch validates", async () => {

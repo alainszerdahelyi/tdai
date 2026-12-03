@@ -2,8 +2,8 @@
   "name": "telemetry-driven-ai",
   "version": "0.1.0",
   "scripts": {
-    "start": "tsx src/cli/serve.ts",
-    "simulate": "tsx scripts/simulate-alert.ts",
+    "start": "tsx --env-file-if-exists=.env src/cli/serve.ts",
+    "simulate": "tsx --env-file-if-exists=.env scripts/simulate-alert.ts",
     "demo:reset": "tsx scripts/reset-mock-app.ts",
     "profile:mock-app": "tsx scripts/profile-mock-app.ts",
     "test": "node --import tsx --test \"tests/**/*.test.ts\"",
@@ -25,6 +25,6 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=20.10"
+    "node": ">=22.9"
   }
 }

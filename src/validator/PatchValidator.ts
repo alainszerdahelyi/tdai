@@ -11,6 +11,15 @@ import { promises as fs, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { PatchProposal, ValidationResult } from "../types.js";
+import {
+  judgePerformance,
+  median,
+  runBenchmark,
+  sandboxEnv,
+  type BenchmarkCommand,
+  type BenchmarkSample,
+  type PerformanceCheck,
+} from "./Benchmark.js";
 
 export interface ValidatorOptions {
   workspaceRoot: string;
@@ -20,6 +29,10 @@ export interface ValidatorOptions {
   keepSandbox?: boolean;
   /** Override how tests run. Receives absolute test file paths; returns [command, ...args]. */
   testCommand?: (testFiles: string[]) => [string, ...string[]];
+  /** Measures the project's slow path. Without it, no performance gate runs. */
+  benchmark?: BenchmarkCommand;
+  /** Measurements of the patched code; the median is judged. Default 3. */
+  benchmarkRuns?: number;
 }
 
 const SKIP_COPY = new Set(["node_modules", ".git", ".tdai", "dist", "coverage"]);
@@ -71,6 +84,8 @@ export class PatchValidator {
     projectRoot: string;
     targetFile: string;
     proposal: PatchProposal;
+    /** Gate the patch on measured performance (requires a configured benchmark). */
+    performance?: { targetMs?: number; baseline?: BenchmarkSample };
   }): Promise<ValidationResult> {
     const { projectRoot, targetFile, proposal } = params;
     // Outside the workspace, so copying a project that *is* the workspace root never recurses into itself.
@@ -94,10 +109,60 @@ export class PatchValidator {
 
       const existing = (await listFiles(sandbox)).filter((f) => TEST_FILE.test(f) && f !== testAbs);
       const [cmd, ...args] = (this.options.testCommand ?? defaultTestCommand)([...existing, testAbs]);
-      return await run(cmd, args, sandbox, this.timeoutMs);
+      const result = await run(cmd, args, sandbox, this.timeoutMs);
+      // Functional tests first: a fast but broken patch must never pass.
+      if (!result.passed || !params.performance || !this.options.benchmark) return result;
+
+      const performance = await this.measurePatched(sandbox, params.performance);
+      result.performance = performance;
+      result.passed = performance.passed;
+      result.output += `\n[tdai] performance gate ${performance.passed ? "passed" : "FAILED"}: ${performance.reason}`;
+      return result;
     } finally {
       if (!this.options.keepSandbox) await fs.rm(sandbox, { recursive: true, force: true });
     }
+  }
+
+  get hasBenchmark(): boolean {
+    return this.options.benchmark !== undefined;
+  }
+
+  /** Benchmarks the unpatched project in a throwaway copy. Throws if the benchmark itself is broken. */
+  async measureBaseline(projectRoot: string): Promise<BenchmarkSample> {
+    if (!this.options.benchmark) throw new Error("No benchmark configured");
+    const sandbox = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "tdai-baseline-")));
+    try {
+      await copyProject(await fs.realpath(projectRoot), sandbox);
+      return await runBenchmark(this.options.benchmark, sandbox, this.timeoutMs);
+    } finally {
+      await fs.rm(sandbox, { recursive: true, force: true });
+    }
+  }
+
+  private async measurePatched(
+    sandbox: string,
+    perf: { targetMs?: number; baseline?: BenchmarkSample },
+  ): Promise<PerformanceCheck> {
+    const runs = Math.max(1, this.options.benchmarkRuns ?? 3);
+    const samples: BenchmarkSample[] = [];
+    try {
+      for (let i = 0; i < runs; i++) {
+        const s = await runBenchmark(this.options.benchmark!, sandbox, this.timeoutMs);
+        samples.push(s);
+        if (!s.ok) break; // a crash is a crash; no need to measure it three times
+      }
+    } catch (err) {
+      const after = { ok: false, durationMs: Number.NaN, error: (err as Error).message };
+      return { passed: false, reason: `benchmark could not run the patched code: ${after.error}`, targetMs: perf.targetMs, before: perf.baseline, after, runs: samples.length };
+    }
+    const failed = samples.find((s) => !s.ok);
+    const after: BenchmarkSample = failed ?? {
+      ok: true,
+      durationMs: median(samples.map((s) => s.durationMs)),
+      queryCount: samples.at(-1)?.queryCount,
+    };
+    const verdict = judgePerformance(after, perf.targetMs);
+    return { ...verdict, targetMs: perf.targetMs, before: perf.baseline, after, runs: samples.length };
   }
 }
 
@@ -131,12 +196,11 @@ function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promi
     const started = performance.now();
     let output = "";
     let timedOut = false;
-    // If TDAI itself runs under `node --test`, the inherited NODE_TEST_CONTEXT makes the
-    // child runner silently skip every file and exit 0. Never let that leak in.
-    const { NODE_TEST_CONTEXT: _ignored, NODE_OPTIONS: _opts, ...env } = process.env;
+    // sandboxEnv drops NODE_TEST_CONTEXT (under `node --test` it would make the child runner
+    // silently skip every file and exit 0) and every credential: this runs model-written code.
     const child = spawn(cmd, args, {
       cwd,
-      env: { ...env, NODE_ENV: "test", FORCE_COLOR: "0", NO_COLOR: "1" },
+      env: sandboxEnv({ NODE_ENV: "test" }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     const append = (chunk: Buffer) => {

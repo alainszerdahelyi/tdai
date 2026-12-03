@@ -3,9 +3,8 @@
  * branch name, title, markdown body, unified diff and the generated test —
  * written to <workspace>/.tdai/pull-requests/<incident-id>/.
  *
- * It deliberately stops short of pushing: a human (or a CI job with the right
- * credentials) runs the printed `git`/`gh` commands. Self-healing should still
- * go through review.
+ * It stops short of pushing. GitHubPublisher (opt-in via --publish) pushes the
+ * branch and opens the PR; either way the fix goes through human review.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -59,6 +58,19 @@ export class PullRequestPreparer {
       alert.queryCount !== undefined ? `| Query executions / request | ${alert.queryCount} |` : undefined,
     ].filter(Boolean);
 
+    const perf = validation.performance;
+    const fmt = (s?: { ok: boolean; durationMs: number; queryCount?: number }) =>
+      !s ? "–" : s.ok ? `${Math.round(s.durationMs)} ms${s.queryCount !== undefined ? ` · ${s.queryCount} queries` : ""}` : "error";
+    const perfSection = perf
+      ? `- Performance gate: **${perf.passed ? "passed" : "failed"}**, ${perf.reason} (benchmark median of ${perf.runs} run(s) in the sandbox)
+
+| Benchmark | Before | After |
+|---|---|---|
+| Measured | ${fmt(perf.before)} | ${fmt(perf.after)} |
+| Target | ${perf.targetMs !== undefined ? `≤ ${Math.round(perf.targetMs)} ms` : "–"} | |
+`
+      : "- Performance gate: not run (no benchmark configured)\n";
+
     const body = `## 🤖 TDAI automated remediation
 
 **Alert:** ${alert.title} (${alert.source}, ${alert.severity})
@@ -77,7 +89,7 @@ ${metrics.length ? `\n| Telemetry | Value |\n|---|---|\n${metrics.join("\n")}\n`
 ### Validation
 - Added test: \`${input.testRelativePath}\`
 - Sandbox run: **${validation.passed ? "passed" : "failed"}** in ${Math.round(validation.durationMs)} ms (attempt ${incident.attempts.length})
-
+${perfSection}
 <details><summary>Test output</summary>
 
 \`\`\`

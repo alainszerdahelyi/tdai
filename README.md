@@ -151,6 +151,26 @@ It **does not push**. Merging to production should still go through a human or a
 | `TDAI_TOKEN` | – | Shared secret for the webhook (`Authorization: Bearer` or `X-TDAI-Token`) |
 | `TDAI_PORT` / `TDAI_HOST` | `7070` / `127.0.0.1` | Server bind address |
 | `TDAI_KEEP_SANDBOX` | – | `1` = keep sandboxes on disk for debugging |
+| `TDAI_BENCHMARK` | mock-app profiler (only without `TDAI_WORKSPACE`) | Shell command that benchmarks the project. Runs in the sandboxed project dir (also in `$TDAI_PROJECT_DIR`) and prints JSON with `durationMs`, optionally `ok` and `queryCount`. Required for alerts with a latency target. |
+| `TDAI_BENCHMARK_RUNS` | `3` | Benchmark runs of the patched code; the median is judged |
+| `TDAI_PUBLISH` | – | `1` = push the fix branch and open a GitHub PR (same as `npm start -- --publish`) |
+
+`npm start` and `npm run simulate` load `.env` automatically (`--env-file-if-exists`, Node ≥ 22.9). Variables already set in the shell win.
+
+### Performance gate
+
+A patch is accepted only if **both** hold in the sandbox:
+
+1. the project's existing tests and the generated test pass, and
+2. the project's benchmark, run against the patched code (median of `TDAI_BENCHMARK_RUNS`), finishes without errors and meets the alert's `targetMs`.
+
+TDAI measures a baseline on an unpatched copy first. If the baseline already meets the target, the incident is skipped as not reproducible. If an alert has a target but no benchmark is configured, the incident fails before the model is asked. Benchmark numbers (before, after, target) go into the PR body and into failure feedback for the model.
+
+Code from the model runs with credentials removed from its environment (`ANTHROPIC_*`, `GITHUB_TOKEN`, `GH_TOKEN`, `TDAI_TOKEN`).
+
+### Publishing (`--publish`)
+
+`npm run simulate -- --publish` or `npm start -- --publish` commits exactly the PR's files to the PR branch on top of `HEAD`, through a temporary index, so your checked-out branch, index and working tree stay as they are. With an authenticated `gh` CLI or `GITHUB_TOKEN`/`GH_TOKEN`, TDAI pushes the branch to `origin` and opens the PR. Without credentials it pushes nothing and prints the exact `git push` and `gh pr create` commands.
 
 ## Project layout
 
@@ -176,6 +196,6 @@ tests/                          node:test suites (unit + end-to-end)
 - **Sandbox isolation** comes from a copy in a temp directory plus a timeout. It is not a security boundary. Model-written tests run with your user's permissions. Before running this against untrusted code paths, run validation inside a container or microVM with no network.
 - **Test runner**: the default is `node --test` with tsx. Other stacks need their own `testCommand` (pytest, go test, …) and `testRunnerHint`. Dependencies hoisted to a monorepo root aren't linked into the sandbox.
 - **Single file per fix**: the model returns one complete file plus one test. Fixes that span several files need a multi-file proposal schema.
-- **Performance proof** relies on the generated test. A next step is to run the app's own benchmark before and after in the sandbox and gate on the SLO directly.
-- **PR**: artifacts are prepared but not pushed. Adding a `GitHubPublisher` that uses the `pr.json` commands behind an explicit flag is straightforward.
+- **Performance proof** is only as representative as the benchmark: it measures one code path with fixed data, in the sandbox, on this machine. Wall-clock timing is not a production p95; keep targets with headroom, or gate on a deterministic metric such as query count.
+- **Publishing** needs a GitHub remote named `origin` and credentials; other forges are not supported.
 - **State** lives in memory. Restarting the server forgets incidents (the `.tdai/` artifacts remain).

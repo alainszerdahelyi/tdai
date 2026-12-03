@@ -1,9 +1,12 @@
 /**
  * RemediationPipeline: the self-healing loop.
  *
- *   alert ─▶ locate ─▶ propose patch ─▶ validate in sandbox ─┬─▶ apply ─▶ prepare PR
- *                           ▲                                │
- *                           └──── failure log (retry) ◀──────┘
+ *   alert ─▶ locate ─▶ baseline ─▶ propose patch ─▶ validate in sandbox ─┬─▶ apply ─▶ prepare PR ─▶ (publish)
+ *                                        ▲          (tests + benchmark)    │
+ *                                        └──── failure log (retry) ◀───────┘
+ *
+ * When the alert carries a latency target, a patch is accepted only if the
+ * project's benchmark, run against the patched sandbox, meets that target.
  *
  * Incidents are processed one at a time (a serial queue) so two alerts can
  * never race to rewrite the same file. Repeated firings of an alert that is
@@ -15,6 +18,7 @@ import path from "node:path";
 import { AgentBridgeError, type AgentBridge } from "../patcher/AgentBridge.js";
 import type { CodeLocator } from "../locator/CodeLocator.js";
 import type { PullRequestPreparer } from "../pr/PullRequestPreparer.js";
+import type { GitHubPublisher } from "../pr/GitHubPublisher.js";
 import type { AlertAck } from "../telemetry/AlertParser.js";
 import type { Incident, IncidentStatus, NormalizedAlert, PatchProposal } from "../types.js";
 import { silentLogger, type Logger } from "../util/logger.js";
@@ -32,11 +36,18 @@ export interface PipelineOptions {
   /** Ignore alerts below this severity. */
   minSeverity?: NormalizedAlert["severity"];
   testRunnerHint?: string;
+  /** Push the branch and open the PR after a successful, applied fix (--publish). */
+  publisher?: Pick<GitHubPublisher, "publish">;
   logger?: Logger;
 }
 
 const SEVERITY_RANK = { info: 0, warning: 1, critical: 2 } as const;
 const TERMINAL: IncidentStatus[] = ["applied", "failed", "skipped"];
+
+function describeSample(s: { ok: boolean; durationMs: number; queryCount?: number; error?: string }): string {
+  const q = s.queryCount !== undefined ? `, ${s.queryCount} queries` : "";
+  return s.ok ? `${Math.round(s.durationMs)} ms${q}` : `error (${s.error ?? "unknown"})${q}`;
+}
 
 export class RemediationPipeline {
   private readonly incidents = new Map<string, Incident>();
@@ -127,6 +138,32 @@ export class RemediationPipeline {
     const projectRoot = await this.opts.validator.findProjectRoot(location.absolutePath);
     const projectRelativePath = path.relative(projectRoot, location.absolutePath).split(path.sep).join("/");
 
+    // 1b. Baseline: measure the unpatched code, so a fix is judged by numbers, not by its own test.
+    const validator = this.opts.validator;
+    if (alert.targetMs !== undefined && !validator.hasBenchmark) {
+      return this.fail(
+        incident,
+        `The alert sets a latency target of ${Math.round(alert.targetMs)} ms, but no benchmark is configured, so no fix could be verified (set TDAI_BENCHMARK)`,
+      );
+    }
+    if (validator.hasBenchmark) {
+      this.event(incident, "Measuring baseline performance of the unpatched code");
+      try {
+        incident.baseline = await validator.measureBaseline(projectRoot);
+      } catch (err) {
+        return this.fail(incident, `Benchmark failed on the unpatched code: ${(err as Error).message}`);
+      }
+      const b = incident.baseline;
+      this.event(incident, `Baseline: ${describeSample(b)}`);
+      if (b.ok && alert.targetMs !== undefined && b.durationMs <= alert.targetMs) {
+        return this.finish(
+          incident,
+          "skipped",
+          `Could not reproduce: the unpatched code already meets the ${Math.round(alert.targetMs)} ms target (${Math.round(b.durationMs)} ms)`,
+        );
+      }
+    }
+
     // 2-3. Propose + validate, with feedback on failure
     const maxAttempts = this.opts.maxAttempts ?? 3;
     let previous: { proposal: PatchProposal; failureLog: string } | undefined;
@@ -146,6 +183,7 @@ export class RemediationPipeline {
           source: original,
           relatedFiles: related,
           testRunnerHint: this.opts.testRunnerHint ?? DEFAULT_TEST_RUNNER_HINT,
+          benchmarked: validator.hasBenchmark,
           previousAttempt: previous,
         });
       } catch (err) {
@@ -167,10 +205,13 @@ export class RemediationPipeline {
         projectRoot,
         targetFile: location.absolutePath,
         proposal,
+        performance: validator.hasBenchmark ? { targetMs: alert.targetMs, baseline: incident.baseline } : undefined,
       });
       record.validation = validation;
+      const perf = validation.performance;
+      if (perf) this.event(incident, `Performance gate ${perf.passed ? "passed" : "failed"}: ${perf.reason}${perf.after.queryCount !== undefined ? `, ${perf.after.queryCount} queries` : ""} (median of ${perf.runs})`);
       if (!validation.passed) {
-        const why = validation.timedOut ? "timed out" : `exit code ${validation.exitCode}`;
+        const why = validation.timedOut ? "timed out" : perf && !perf.passed ? "performance target missed" : `exit code ${validation.exitCode}`;
         this.event(incident, `Validation failed (${why}); feeding the log back to the model`);
         previous = { proposal, failureLog: validation.output };
         continue;
@@ -197,6 +238,17 @@ export class RemediationPipeline {
         validation,
       });
       this.event(incident, `Pull request prepared on branch ${incident.pullRequest.branch}`);
+
+      // 6. Publish (opt-in)
+      if (this.opts.publisher) {
+        if (this.opts.dryRun) {
+          this.event(incident, "Publish skipped: dry run leaves the workspace untouched, so there is nothing to commit");
+        } else {
+          const result = await this.opts.publisher.publish(incident.pullRequest);
+          incident.pullRequest.publication = result;
+          this.event(incident, result.message);
+        }
+      }
       return this.finish(incident, "applied", "Remediation complete");
     }
 

@@ -6,7 +6,10 @@
  * Stack paths are rewritten to how they would appear inside a production
  * container (/app/src/orders.js), so TDAI has to map them back to the workspace.
  *
- * Usage: tsx scripts/profile-mock-app.ts [mockAppDir]
+ * Usage: tsx scripts/profile-mock-app.ts [mockAppDir] [latencyMs]
+ *
+ * TDAI also uses it as the mock-app's benchmark: it runs inside the sandbox
+ * against the patched code, and the patch must meet the alert's target.
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,7 +45,8 @@ function callSiteStack(stack: string): string {
 const db = await import(pathToFileURL(path.join(appDir, "src", "db.ts")).href);
 const orders = await import(pathToFileURL(path.join(appDir, "src", "orders.ts")).href);
 
-const database = db.createSeededDatabase({ orderCount: 200, customerCount: 50, latencyMs: 15 });
+const latencyMs = process.argv[3] !== undefined ? Number(process.argv[3]) : 15;
+const database = db.createSeededDatabase({ orderCount: 200, customerCount: 50, latencyMs });
 const started = performance.now();
 const result: MockAppTelemetry = { ok: true, durationMs: 0, queryCount: 0, rows: 0 };
 

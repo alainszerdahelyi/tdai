@@ -1,0 +1,176 @@
+/**
+ * GitHubPublisher: turns a prepared pull request into a real one (opt-in via --publish).
+ *
+ * 1. Commits exactly the PR's files onto a new branch based on HEAD, using a
+ *    temporary index. The user's checked-out branch, index and working tree are
+ *    never touched.
+ * 2. With credentials (an authenticated `gh` CLI, or GITHUB_TOKEN / GH_TOKEN):
+ *    pushes the branch to origin and opens the PR.
+ *    Without them: pushes nothing and reports the exact commands to run.
+ *
+ * Tokens are never put into URLs, commands or log messages.
+ */
+import { execFile } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { PreparedPullRequest, PublishResult } from "../types.js";
+
+const execFileAsync = promisify(execFile);
+
+export interface GitHubPublisherOptions {
+  workspaceRoot: string;
+  /** Defaults to process.env. GITHUB_TOKEN / GH_TOKEN are read from here. */
+  env?: NodeJS.ProcessEnv;
+  /** Injected in tests. */
+  fetch?: typeof fetch;
+  /** Override detection of an authenticated gh CLI (tests). */
+  ghAvailable?: boolean;
+  /** "owner/repo"; derived from the origin URL when omitted. */
+  repo?: string;
+  apiUrl?: string;
+}
+
+/** owner/repo from https://github.com/o/r(.git), git@github.com:o/r(.git) or ssh://git@github.com/o/r. */
+export function parseGitHubRepo(remoteUrl: string): string | undefined {
+  const m = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(remoteUrl.trim());
+  return m ? `${m[1]}/${m[2]}` : undefined;
+}
+
+const quote = (s: string) => (/^[\w./:@=-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+export class GitHubPublisher {
+  private readonly root: string;
+  private readonly env: NodeJS.ProcessEnv;
+
+  constructor(private readonly options: GitHubPublisherOptions) {
+    this.root = path.resolve(options.workspaceRoot);
+    this.env = options.env ?? process.env;
+  }
+
+  async publish(pr: PreparedPullRequest): Promise<PublishResult> {
+    const bodyFile = path.join(pr.directory, "PR.md");
+    const pushCmd = `git push -u origin ${pr.branch}`;
+    const ghCmd = `gh pr create --head ${pr.branch} --title ${quote(pr.title)} --body-file ${quote(path.relative(this.root, bodyFile))}`;
+    const manual = (message: string, commands = [pushCmd, ghCmd]): PublishResult => ({
+      published: false,
+      pushed: false,
+      message: `${message}. Run:\n  ${commands.join("\n  ")}`,
+      commands,
+    });
+
+    if (!(await this.git(["rev-parse", "--is-inside-work-tree"]).then(() => true, () => false))) {
+      return manual("Publish skipped: the workspace is not a git repository", [`git init`, ...[pushCmd, ghCmd]]);
+    }
+
+    try {
+      await this.commitToBranch(pr);
+    } catch (err) {
+      return manual(`Publish failed while committing to ${pr.branch}: ${(err as Error).message}`);
+    }
+
+    const origin = await this.git(["remote", "get-url", "origin"]).then((r) => r.trim(), () => undefined);
+    if (!origin) {
+      return manual(`Committed the fix to local branch ${pr.branch}, but there is no remote "origin"`, [
+        "git remote add origin <url>",
+        pushCmd,
+        ghCmd,
+      ]);
+    }
+
+    const token = this.env.GITHUB_TOKEN || this.env.GH_TOKEN;
+    const gh = this.options.ghAvailable ?? (await this.ghAuthenticated());
+    if (!gh && !token) {
+      return manual(`Committed the fix to local branch ${pr.branch}. No GitHub credentials found (gh not logged in, no GITHUB_TOKEN), so nothing was pushed`);
+    }
+
+    try {
+      await this.git(["push", "-u", "origin", `${pr.branch}:${pr.branch}`]);
+    } catch (err) {
+      return manual(`Push to origin failed: ${firstLine(err)}`);
+    }
+
+    try {
+      const url = gh ? await this.createWithGh(pr, bodyFile) : await this.createWithApi(pr, origin, token!);
+      return { published: true, pushed: true, url, message: `Pull request opened: ${url}`, commands: [] };
+    } catch (err) {
+      return {
+        published: false,
+        pushed: true,
+        message: `Pushed ${pr.branch}, but opening the pull request failed: ${firstLine(err)}. Run:\n  ${ghCmd}`,
+        commands: [ghCmd],
+      };
+    }
+  }
+
+  /** Commit pr.files on top of HEAD into refs/heads/<branch> without touching the checkout. */
+  private async commitToBranch(pr: PreparedPullRequest): Promise<void> {
+    const exists = await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${pr.branch}`]).then(() => true, () => false);
+    if (exists) throw new Error(`branch ${pr.branch} already exists`);
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tdai-index-"));
+    const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
+    try {
+      await this.git(["read-tree", "HEAD"], env);
+      await this.git(["add", "--", ...pr.files], env);
+      const tree = (await this.git(["write-tree"], env)).trim();
+      const commit = (await this.git(["commit-tree", tree, "-p", "HEAD", "-m", pr.title, "-m", "Generated by TelemetryDrivenAI (TDAI)."])).trim();
+      await this.git(["update-ref", `refs/heads/${pr.branch}`, commit, ""]);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  private async createWithGh(pr: PreparedPullRequest, bodyFile: string): Promise<string> {
+    const { stdout } = await execFileAsync("gh", ["pr", "create", "--head", pr.branch, "--title", pr.title, "--body-file", bodyFile], {
+      cwd: this.root,
+      env: this.env,
+    });
+    return stdout.trim().split("\n").at(-1) ?? "";
+  }
+
+  private async createWithApi(pr: PreparedPullRequest, origin: string, token: string): Promise<string> {
+    const repo = this.options.repo ?? parseGitHubRepo(origin);
+    if (!repo) throw new Error(`origin (${origin}) is not a GitHub repository`);
+    const base = await this.defaultBranch();
+    const res = await (this.options.fetch ?? fetch)(`${this.options.apiUrl ?? "https://api.github.com"}/repos/${repo}/pulls`, {
+      method: "POST",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "x-github-api-version": "2022-11-28",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ title: pr.title, head: pr.branch, base, body: pr.body }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { html_url?: string; message?: string };
+    if (!res.ok || !data.html_url) throw new Error(`GitHub API ${res.status}: ${data.message ?? "no pull request URL returned"}`);
+    return data.html_url;
+  }
+
+  private async defaultBranch(): Promise<string> {
+    const head = await this.git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).then((r) => r.trim(), () => "");
+    if (head.startsWith("origin/")) return head.slice("origin/".length);
+    return (await this.git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  }
+
+  private async ghAuthenticated(): Promise<boolean> {
+    try {
+      await execFileAsync("gh", ["auth", "status"], { cwd: this.root, env: this.env });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async git(args: string[], extraEnv: Record<string, string> = {}): Promise<string> {
+    const { stdout } = await execFileAsync("git", args, { cwd: this.root, env: { ...this.env, ...extraEnv }, maxBuffer: 10_000_000 });
+    return stdout;
+  }
+}
+
+function firstLine(err: unknown): string {
+  const e = err as { stderr?: string; message?: string };
+  return (e.stderr || e.message || String(err)).trim().split("\n")[0] ?? "";
+}

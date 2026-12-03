@@ -35,6 +35,8 @@ export interface PatchRequest {
   relatedFiles: SourceFile[];
   /** How the test will be executed, so the model writes a compatible test. */
   testRunnerHint: string;
+  /** TDAI re-runs the project's benchmark on the patch and gates on the alert's target. */
+  benchmarked?: boolean;
   previousAttempt?: { proposal: PatchProposal; failureLog: string };
 }
 
@@ -106,7 +108,11 @@ ${numbered(req.source, req.location.line)}
 
 ${related ? `${related}\n\n` : ""}<test_runner>${req.testRunnerHint}</test_runner>
 
-Paths: test.path is relative to the project root, the same root as the target_file path "${req.projectRelativePath}" (not the workspace_path). Tests run with the project root as working directory.
+Paths: test.path is relative to the project root, the same root as the target_file path "${req.projectRelativePath}" (not the workspace_path). Tests run with the project root as working directory.${
+    req.benchmarked
+      ? "\n\nAcceptance: after your test passes, TDAI runs the project's own benchmark against the patched code. The patch is rejected unless it runs without errors and meets the performance target above."
+      : ""
+  }
 
 Write the fix and the test.`;
 

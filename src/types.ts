@@ -1,4 +1,7 @@
 /** Shared domain types for the TDAI pipeline. */
+import type { BenchmarkSample, PerformanceCheck } from "./validator/Benchmark.js";
+
+export type { BenchmarkSample, PerformanceCheck };
 
 export type AlertSource = "grafana" | "prometheus" | "datadog" | "generic";
 export type AlertKind = "exception" | "slow_query" | "high_latency";
@@ -72,6 +75,8 @@ export interface ValidationResult {
   output: string;
   exitCode: number | null;
   timedOut: boolean;
+  /** Set when a benchmark ran after the functional tests passed. */
+  performance?: PerformanceCheck;
 }
 
 export type IncidentStatus =
@@ -90,6 +95,19 @@ export interface PreparedPullRequest {
   diff: string;
   directory: string;
   files: string[];
+  /** Set by GitHubPublisher when --publish was used. */
+  publication?: PublishResult;
+}
+
+export interface PublishResult {
+  /** The PR exists on GitHub. */
+  published: boolean;
+  /** The branch was pushed to origin. */
+  pushed: boolean;
+  url?: string;
+  /** What happened, or exactly which commands the user still has to run. */
+  message: string;
+  commands: string[];
 }
 
 export interface Incident {
@@ -99,6 +117,8 @@ export interface Incident {
   createdAt: string;
   updatedAt: string;
   location?: CodeLocation;
+  /** Benchmark of the unpatched code, when a benchmark is configured. */
+  baseline?: BenchmarkSample;
   attempts: Array<{ attempt: number; proposal?: PatchProposal; validation?: ValidationResult; error?: string }>;
   pullRequest?: PreparedPullRequest;
   error?: string;
