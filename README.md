@@ -5,15 +5,17 @@
 
 ---
 
-## 🚀 The Proof (Live Demo Run)
+## 🚀 Demo Run (bundled mock app)
 
-TDAI doesn't just guess if a fix works. It proves it. In our standard live test loop, TDAI caught a high-latency database alert, rewrote the inefficient query, and verified the target:
+TDAI doesn't just guess if a fix works. It measures it. The bundled demo has a mock orders service with a classic N+1 query: 200 orders, one customer lookup each, 15 ms simulated round-trip per query. TDAI caught the high-latency alert, batched the lookup into a single query, and verified the latency target on a sandbox copy:
 
 | Metric | Before TDAI Patch | After TDAI Patch (Sandbox Copy) | Status |
 | :--- | :--- | :--- | :--- |
-| **Latency (Median)** | **3389 ms** | **34 ms** | **~100x Faster (99% Less Latency)** |
+| **Latency (Median)** | **3389 ms** | **34 ms** | **~100× faster in the demo** |
 | **Database Queries** | 201 | 2 | Optimized |
 | **Target (≤ 200 ms)**| ✗ Failed | ✓ **PASSED** | **PR Prepared** |
+
+_Numbers from one demo run on a local machine (median of 3 benchmark runs). The latency is simulated by the mock app; this is not a measurement from a production system. You can reproduce it without an API key, see Quick Start below._
 
 ---
 
@@ -24,7 +26,7 @@ TDAI bridges the gap between **production monitoring** (Datadog, Prometheus, Gra
 Most AI coding assistants work blindly in your IDE. TDAI works reactively with your live system infrastructure. It listens to telemetry webhooks, reproduces the bug on a temporary code copy, runs performance profiling, and rejects any patch that breaks functional tests or fails the strict latency budget.
 
 ### Core Architecture
-1. **`AlertParser.ts`:** Exposes a high-performance HTTP webhook endpoint to ingest real-time structured alerts and stack traces.
+1. **`AlertParser.ts`:** Normalizes Grafana, Prometheus Alertmanager, Datadog and generic alert payloads (including stack traces) and provides the HTTP webhook that ingests them.
 2. **`CodeLocator.ts`:** Maps the infrastructure error log or slow query path to the exact file in your repository workspace.
 3. **`Benchmark.ts` & `PatchValidator.ts`:** Measures execution speed *before* the fix, rejects non-reproducible alerts, and runs an automated 3-pass median benchmark *after* the patch.
 4. **`AgentBridge.ts`:** Packages the source code, telemetry log, and performance constraints into a prompt for Claude.
@@ -171,7 +173,7 @@ For each fix it writes `.tdai/pull-requests/<incident>/` containing:
 - `patch.diff`: a unified diff, including the new test
 - `pr.json`: branch, title, files and the exact `git` / `gh pr create` commands
 
-It **does not push**. Merging to production should still go through a human or a CI job with scoped credentials.
+It does not push by itself. Only `--publish` pushes the branch and opens the PR (see [Publishing](#publishing---publish)). Merging to production should still go through a human or a CI job with scoped credentials.
 
 ### The mock app
 
