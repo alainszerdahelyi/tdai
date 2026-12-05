@@ -11,6 +11,10 @@
 
 TDAI doesn't just guess if a fix works. It measures it. The bundled demo has a mock orders service with a classic N+1 query: 200 orders, one customer lookup each, 15 ms simulated round-trip per query. TDAI caught the high-latency alert, batched the lookup into a single query, and verified the latency target on a sandbox copy:
 
+![TDAI offline demo: a Grafana alert comes in, TDAI locates the N+1 query, validates the fix with tests and a benchmark, and prepares a PR](docs/tdai-demo.gif)
+
+_Recording of `npm run -s simulate -- --reset` in offline mode: the model answer is replayed, everything else runs for real. Numbers vary slightly from run to run._
+
 | Metric | Before TDAI Patch | After TDAI Patch (Sandbox Copy) | Status |
 | :--- | :--- | :--- | :--- |
 | **Latency (Median)** | **3389 ms** | **34 ms** | **~100× faster in the demo** |
